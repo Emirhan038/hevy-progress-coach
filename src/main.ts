@@ -3,7 +3,8 @@ import { demoData } from './demo';
 import { Goal, GOALS } from './engine';
 import { dayLabel, esc, rateGoal, reason, relativeDay, short, signed, Unit, weight } from './format';
 import { haptic } from './haptics';
-import { ApiError, applyTargets, loadDataset, me } from './live';
+import { clearCache } from './cache';
+import { ApiError, applyTargets, EmptyAccount, loadDataset, me } from './live';
 import { build, Dataset } from './model';
 
 type Mode = { live: false } | { live: true; username?: string };
@@ -26,23 +27,38 @@ const ZONE_TEXT: Record<Goal, Record<Zone, string>> = {
 };
 
 // ---------- small state kept on the device ----------
+const memory = new Map<string, string>(); // fallback when storage is blocked
+const getItem = (k: string) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return memory.get(k) ?? null;
+  }
+};
+const setItem = (k: string, v: string) => {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    memory.set(k, v);
+  }
+};
 const store = {
   get goal(): Goal {
-    const g = localStorage.getItem('hpc_goal') as Goal;
+    const g = getItem('hpc_goal') as Goal;
     return GOALS.includes(g) ? g : 'maintain';
   },
   set goal(g: Goal) {
-    localStorage.setItem('hpc_goal', g);
+    setItem('hpc_goal', g);
   },
   checkin(id: string): { sleep: boolean; off: boolean } {
     try {
-      return { sleep: false, off: false, ...JSON.parse(localStorage.getItem(`hpc_checkin_${id}`) ?? '{}') };
+      return { sleep: false, off: false, ...JSON.parse(getItem(`hpc_checkin_${id}`) ?? '{}') };
     } catch {
       return { sleep: false, off: false };
     }
   },
   setCheckin(id: string, v: { sleep: boolean; off: boolean }) {
-    localStorage.setItem(`hpc_checkin_${id}`, JSON.stringify(v));
+    setItem(`hpc_checkin_${id}`, JSON.stringify(v));
   },
 };
 
@@ -79,7 +95,7 @@ function connectSheet() {
     <ul class="perm">
       <li><b>Reads</b> your workouts, exercise history, routines and weight unit.</li>
       <li><b>Changes</b> a routine only when you press Save, and you can undo it.</li>
-      <li><b>Stores nothing</b> on our servers. Your login stays in an encrypted cookie on this device.</li>
+      <li><b>Stores nothing</b> on our servers. Your login and a copy of your lift history stay on this device.</li>
     </ul>
     <p class="fine">Disconnect any time here, or in Hevy under Settings → Apps and AI plugins. Not made or endorsed by Hevy.</p>
     <div class="row">
@@ -150,15 +166,16 @@ function render(data: Dataset, mode: Mode) {
 
   app.innerHTML = `
     <header class="top">
-      <div class="brand"><span class="logo" aria-hidden="true"></span>Progress Coach</div>
+      <h1 class="brand"><span class="logo" aria-hidden="true"></span>Progress Coach</h1>
       ${mode.live
         ? `<details class="menu"><summary aria-label="Account">${esc((mode.username ?? 'You').slice(0, 1).toUpperCase())}</summary>
-             <div><p>Connected as <b>${esc(mode.username ?? 'you')}</b></p><a href="/api/logout">Disconnect</a></div></details>`
+             <div><p>Connected as <b>${esc(mode.username ?? 'you')}</b></p><button type="button" class="reload">Reload all history</button><a href="/api/logout">Disconnect</a></div></details>`
         : `<button type="button" class="connect">Connect Hevy</button>`}
     </header>
 
-    ${mode.live ? '' : `<p class="banner">Sample data: a made-up lifter on an Upper/Lower split. Connect Hevy to see your own workouts.</p>`}
+    ${mode.live ? '' : `<p class="banner"><b>Rates every Hevy workout and suggests your next weights.</b> This is sample data from a made-up lifter. Connect Hevy to see your own.</p>`}
 
+    <div class="layout"><div class="col">
     <div class="goal" role="radiogroup" aria-label="Your goal">
       <span class="thumb" style="--i:${GOALS.indexOf(goal)}" aria-hidden="true"></span>
       ${GOALS.map(g => `<button type="button" role="radio" aria-checked="${g === goal}" data-goal="${g}">${GOAL_LABEL[g]}</button>`).join('')}
@@ -169,15 +186,16 @@ function render(data: Dataset, mode: Mode) {
     <section class="card trend" aria-label="Recent sessions">
       <div class="trend-head"><h2>Recent sessions</h2><span class="muted">tap one to see it</span></div>
       <div class="bars">
-        ${bars.map(b => {
+        ${bars.map((b, i) => {
           const sc = b.score;
           const tappable = b.session.fixedScore == null;
           const on = b.session.id === s.id;
-          return `<button type="button" class="bar-col ${on ? 'on' : ''}" ${tappable ? `data-session="${esc(b.session.id)}"` : 'disabled'}
-              aria-label="${esc(b.session.title)}, ${dayLabel(b.session.date)}, ${sc == null ? 'baseline' : `${sc} out of 100`}">
-            <span class="bar-val">${sc ?? '–'}</span>
+          const d = new Date(b.session.date);
+          return `<button type="button" class="bar-col ${on ? 'on' : ''}" ${tappable ? `data-session="${esc(b.session.id)}"` : 'disabled'} aria-pressed="${on}">
+            <span class="bar-val">${sc ?? '–'}</span><span class="sr">${sc == null ? ' (baseline)' : ' out of 100'}, ${esc(b.session.title)},</span>
             <span class="bar-stick z-bg-${sc == null ? 'none' : zoneOfScore(sc)}" style="--h:${sc == null ? 6 : Math.max(8, sc)}%"></span>
-            <span class="bar-lbl">${new Date(b.session.date).getDate()}</span>
+            <span class="bar-lbl">${d.getDate()}${i === 0 || new Date(bars[i - 1].session.date).getMonth() !== d.getMonth()
+              ? `<small aria-hidden="true">${d.toLocaleDateString('en-GB', { month: 'short' })}</small>` : ''}</span><span class="sr"> ${d.toLocaleDateString('en-GB', { month: 'long' })}</span>
           </button>`;
         }).join('')}
       </div>
@@ -233,6 +251,13 @@ function render(data: Dataset, mode: Mode) {
       </div>` : ''}`}
     </section>
 
+    <details class="card how">
+      <summary>How this works, and what it can’t know</summary>
+      <p>Your score comes only from numbers in Hevy: the best set of each weighted exercise, turned into an estimated 1-rep max (Brzycki formula) and compared with your best ever. Targets follow double progression: add reps at the same weight until the top of your rep range, then move up one weight step from your own history.</p>
+      <p>What it can’t see: form, how close to failure you went (RPE), rest times, sleep or food unless you tick them, or a machine swap logged under the same name. Estimates are least reliable above about 12 reps. It works best when your working sets go close to failure.</p>
+      <p>Your set notes are shown next to the targets so you can judge for yourself, but the app doesn’t read them or guess why a set dipped. Every rule is written out, with tests, in <a href="https://github.com/Emirhan038/hevy-progress-coach/blob/main/docs/how-it-scores.md" rel="noopener">How it scores</a>.</p>
+    </details>
+    </div><div class="col">
     ${m.plateaus.length || prChances ? `
     <section class="card insights">
       <h2>Worth knowing</h2>
@@ -253,7 +278,9 @@ function render(data: Dataset, mode: Mode) {
       <div class="routines" role="tablist" aria-label="Routine">
         ${m.routines.slice(0, 4).map((r, i) => `<button type="button" role="tab" aria-selected="${r.key === routine?.key}" data-routine="${esc(r.key)}">${esc(r.title)}${i === 0 ? '<small>next</small>' : ''}</button>`).join('')}
       </div>` : ''}
-      <p class="hint">Targets for ${esc(routine?.title ?? 'your next session')}, from each lift’s latest set. Tap the ones you want, then save. Nothing changes in Hevy until you do.</p>
+      <p class="hint">${mode.live && routine && !routine.routineId
+        ? `${esc(routine.title)} wasn’t started from a routine, so there’s nothing to update in Hevy. Tick targets to copy them instead.`
+        : `Targets for ${esc(routine?.title ?? 'your next session')}, from each lift’s latest set. Tap the ones you want, then save. Nothing changes in Hevy until you do.`}</p>
       <ul class="targets">
         ${advice.map(a => `
           <li>
@@ -271,21 +298,17 @@ function render(data: Dataset, mode: Mode) {
       ${advice.length ? '' : '<p class="empty">No weighted lifts in this routine yet.</p>'}
     </section>
 
-    <details class="card how">
-      <summary>How this works, and what it can’t know</summary>
-      <p>Your score comes only from numbers in Hevy: the best set of each weighted exercise, turned into an estimated 1-rep max (Brzycki formula) and compared with your best ever. Targets follow double progression: add reps at the same weight until the top of your rep range, then move up one weight step from your own history.</p>
-      <p>What it can’t see: form, how close to failure you went (RPE), rest times, sleep or food unless you tick them, or a machine swap logged under the same name. Estimates are least reliable above about 12 reps. It works best when your working sets go close to failure.</p>
-      <p>Your set notes are shown next to the targets so you can judge for yourself, but the app doesn’t read them or guess why a set dipped. Every rule is written out, with tests, in <a href="https://github.com/Emirhan038/hevy-progress-coach/blob/main/docs/how-it-scores.md" rel="noopener">How it scores</a>.</p>
-    </details>
+
+    <div class="savebar ${picked.size ? 'up' : ''}">
+      <button type="button" class="save">${saveLabel(mode, routine)}</button>
+    </div>
+    </div></div>
 
     <footer class="foot">
       Independent companion app, not made or endorsed by Hevy.<br />
       <a href="/privacy.html">Privacy</a> · <a href="https://github.com/Emirhan038/hevy-progress-coach" rel="noopener">Source</a>
     </footer>
-
-    <div class="savebar ${picked.size ? 'up' : ''}">
-      <button type="button" class="save">${saveLabel(mode, routine?.title ?? '')}</button>
-    </div>`;
+`;
 
   // animate in
   const big = app.querySelector<HTMLElement>('.big');
@@ -334,7 +357,7 @@ function render(data: Dataset, mode: Mode) {
   const all = app.querySelector<HTMLButtonElement>('.all');
   const sync = () => {
     savebar.classList.toggle('up', picked.size > 0);
-    save.textContent = saveLabel(mode, routine?.title ?? '');
+    save.textContent = saveLabel(mode, routine);
     if (all) all.textContent = picked.size === advice.length ? 'Clear all' : 'Select all';
     app.querySelectorAll<HTMLButtonElement>('.target').forEach(t => t.setAttribute('aria-checked', String(picked.has(t.dataset.id!))));
   };
@@ -361,8 +384,16 @@ function render(data: Dataset, mode: Mode) {
     if (!picked.size || save.disabled) return;
     if (!mode.live) return connectSheet();
     if (!routine?.routineId) {
-      haptic('warning');
-      return toast('These workouts weren’t started from a routine, so there’s no routine to update.');
+      const lines = advice.filter(a => picked.has(a.id)).map(a => `${short(a.name)}: ${w(a.target.weight)} ${unit} × ${a.target.reps}`);
+      try {
+        await navigator.clipboard.writeText(lines.join('\n'));
+        haptic('success');
+        toast(`Copied ${lines.length} target${lines.length > 1 ? 's' : ''}. Paste them into a note in Hevy.`);
+      } catch {
+        haptic('warning');
+        toast('Couldn’t copy. Your browser blocked the clipboard.');
+      }
+      return;
     }
     const title = routine.title;
     const chosen = advice.filter(a => picked.has(a.id));
@@ -402,11 +433,13 @@ function render(data: Dataset, mode: Mode) {
   });
 }
 
-function saveLabel(mode: Mode, title: string) {
+function saveLabel(mode: Mode, routine?: { title: string; routineId: string | null }) {
   const n = picked.size;
+  const targets = `${n} target${n > 1 ? 's' : ''}`;
   if (!n) return 'Select targets to save';
-  if (!mode.live) return `Connect Hevy to save ${n} target${n > 1 ? 's' : ''}`;
-  return `Save ${n} target${n > 1 ? 's' : ''} to ${title}`;
+  if (!mode.live) return `Connect Hevy to save ${targets}`;
+  if (!routine?.routineId) return `Copy ${targets}`;
+  return `Save ${targets} to ${routine.title}`;
 }
 
 async function share(title: string, score: number, prs: number) {
@@ -425,14 +458,30 @@ async function share(title: string, score: number, prs: number) {
 }
 
 // ---------- loading and errors ----------
-const brand = `<header class="top"><div class="brand"><span class="logo" aria-hidden="true"></span>Progress Coach</div></header>`;
+const brand = `<header class="top"><h1 class="brand"><span class="logo" aria-hidden="true"></span>Progress Coach</h1></header>`;
 
 function skeleton() {
   app.innerHTML = `${brand}
-    <section class="card sk" aria-busy="true" aria-label="Loading your latest workout">
+    <p class="loading" role="status">Reading your latest workouts…</p>
+    <section class="card sk" aria-hidden="true">
       <div class="sk-line w40"></div><div class="sk-block"></div><div class="sk-line"></div><div class="sk-line w70"></div>
     </section>
-    <section class="card sk"><div class="sk-line w40"></div><div class="sk-line"></div><div class="sk-line"></div><div class="sk-line"></div></section>`;
+    <section class="card sk" aria-hidden="true"><div class="sk-line w40"></div><div class="sk-line"></div><div class="sk-line"></div><div class="sk-line"></div></section>`;
+}
+
+function progress(done: number, total: number) {
+  const el = app.querySelector('.loading');
+  if (el && total) el.textContent = `Reading your lift history: ${done} of ${total} exercises…`;
+}
+
+function emptyView() {
+  app.innerHTML = `${brand}
+    <section class="card">
+      <h2>No workouts yet</h2>
+      <p>Log a workout in Hevy and come back: you’ll get a score from your second session, once there’s something to compare with.</p>
+      <div class="row"><a class="ghost" href="/api/logout">Disconnect</a><button type="button" class="primary sample">See the sample</button></div>
+    </section>`;
+  app.querySelector('.sample')!.addEventListener('click', () => render(demoData, { live: false }));
 }
 
 function errorView(e: unknown) {
@@ -454,6 +503,7 @@ async function start() {
 
   const who = await me();
   if (!who.connected) {
+    clearCache(); // a copy of someone's history shouldn't outlive their login
     render(demoData, { live: false });
     if (connect === 'declined') toast('No problem. You can connect any time.');
     if (connect === 'failed' || who.expired) toast('Couldn’t connect to Hevy. Please try again.');
@@ -461,15 +511,27 @@ async function start() {
   }
   skeleton();
   try {
-    const data = await loadDataset();
+    const data = await loadDataset(who.username, progress);
     if (connect === 'ok') haptic('success');
     render(data, { live: true, username: who.username });
   } catch (e) {
-    errorView(e);
+    if (e instanceof EmptyAccount) emptyView();
+    else errorView(e);
   }
 }
 
 const tickIcon = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
 const shareIcon = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 002 2h10a2 2 0 002-2v-6"/></svg>`;
+
+// Disconnecting also forgets the on-device copy of the history.
+document.addEventListener('click', e => {
+  const a = (e.target as Element).closest?.('a[href="/api/logout"]');
+  if (a) clearCache();
+  if ((e.target as Element).closest?.('.reload')) {
+    clearCache();
+    haptic();
+    start();
+  }
+});
 
 start();

@@ -26,7 +26,7 @@
     <h2>What the app stores</h2>
     <ul>
       <li><b>On our servers: nothing.</b> Your workouts are read from Hevy when you open the app, scored in your browser and not saved anywhere else.</li>
-      <li><b>On your device:</b> an encrypted, httpOnly login cookie with your Hevy access tokens (kept for up to 60 days), your chosen goal and your sleep / feeling check-ins.</li>
+      <li><b>On your device:</b> an encrypted, httpOnly login cookie with your Hevy access tokens (kept for up to 60 days), your chosen goal, your sleep / feeling check-ins, and a copy of your lift history (date, weight and reps of your best set per exercise) so the app loads faster and asks Hevy for less. The copy is refreshed at least weekly and deleted when you disconnect.</li>
       <li>No analytics, no ads, no tracking cookies. Your data is never sold, shared, combined with other users' data or used to train AI models.</li>
     </ul>
 
@@ -34,7 +34,7 @@
     <p>Only Hevy (where the data comes from) and Vercel, which hosts the app and passes requests between your browser and Hevy without keeping them.</p>
 
     <h2>Disconnecting</h2>
-    <p>Tap your initial at the top of the app and choose Disconnect, or remove the app in Hevy under Settings → Apps and AI plugins. That ends access immediately; there is nothing left on our side to delete.</p>
+    <p>Tap your initial at the top of the app and choose Disconnect, or remove the app in Hevy under Settings → Apps and AI plugins. That ends access immediately and deletes the copy of your history from this device; there is nothing left on our side to delete.</p>
 
     <h2>Contact</h2>
     <p>Questions or requests: open an issue at <a href="https://github.com/Emirhan038/hevy-progress-coach/issues">github.com/Emirhan038/hevy-progress-coach</a>.</p>

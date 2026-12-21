@@ -72,8 +72,8 @@ You pick a goal in the app. It changes what "good" means:
 
 | Goal | Points table | Strength-rate target |
 | --- | --- | --- |
-| Cutting | As in 1.4: holding a lift is a win | lose no more than 1% |
-| Maintaining | As in 1.4 | hold steady (0%) |
+| Cutting | As in 1.4: holding a lift is a win | lose no more than 3% |
+| Maintaining | As in 1.4 | hold within 1.5% (the same margin as a held lift) |
 | Bulking | Every band one step lower (9 → 7, 7 → 5 …); PRs still 10 | +2% or more |
 
 **Strength rate**: for each lift today, compare its e1RM with the best e1RM from at least 28 days earlier, then average. Lifts without 4 weeks of history are skipped. On a bulk, a rate below +2% costs 10 on the recovery bar.

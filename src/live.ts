@@ -1,6 +1,7 @@
 // Loads the user's latest workout and history from Hevy through our /api/hevy proxy.
 import { RawSet, Target, topSets } from './engine';
 import type { Dataset, Session } from './model';
+import { readCache, writeCache } from './cache';
 
 type HevySet = { type: string; weight_kg: number | null; reps: number | null };
 type HevyExercise = { exercise_template_id: string; title: string; notes: string | null; sets: HevySet[] };
@@ -8,13 +9,19 @@ export type Workout = { id: string; title: string; routine_id: string | null; st
 type HistoryEntry = { workout_start_time: string; weight_kg: number | null; reps: number | null; set_type: string };
 
 export class ApiError extends Error {
-  constructor(public status: number, path: string) {
+  constructor(public status: number, public path: string) {
     super(
       status === 401
         ? 'Your Hevy connection has ended. Connect again to continue.'
         : status === 429
           ? 'Hevy is busy right now (too many requests). Try again in a few minutes.'
-          : `Hevy returned an error (${status}) for ${path}.`,
+          : status === 404
+            ? 'Hevy couldn’t find that. It may have been deleted in the app.'
+            : status === 403
+              ? 'Hevy didn’t allow that. Disconnect and connect again to refresh the permissions.'
+              : status >= 500
+                ? 'Hevy didn’t answer properly. Try again in a minute.'
+                : `Hevy returned an error (${status}).`,
     );
   }
 }
@@ -65,35 +72,76 @@ async function weightUnit(): Promise<'kg' | 'lbs'> {
   }
 }
 
-export async function loadDataset(): Promise<Dataset> {
+// Assisted machines log the assistance as the weight, so more weight means an easier set.
+const ASSISTED = /assist/i;
+
+/** Run fn over items, at most `limit` at a time (Hevy's limit is per IP; don't burst). */
+async function pool<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+export type Progress = (done: number, total: number) => void;
+
+/**
+ * The latest 10 workouts plus all-time history for every exercise in them.
+ * With a fresh on-device copy (src/cache.ts), only exercises it doesn't know cost a request:
+ * everything before the oldest of these 10 workouts comes from the copy, the rest from the workouts.
+ */
+export async function loadDataset(user = '', onProgress: Progress = () => {}): Promise<Dataset> {
   const [{ workouts }, unit] = await Promise.all([
     api<{ workouts: Workout[] }>('/v1/workouts', { page: '1', pageSize: '10' }),
     weightUnit(),
   ]);
-  if (!workouts.length) throw new Error('No workouts in your Hevy account yet. Log one and come back.');
+  if (!workouts.length) throw new EmptyAccount();
   workouts.sort((a, b) => iso(a.start_time).localeCompare(iso(b.start_time))); // oldest first
-
-  // All-time history for every exercise in these workouts (one request per exercise).
-  const ids = [...new Set(workouts.flatMap(w => w.exercises.map(e => e.exercise_template_id)))];
-  const histories = await Promise.all(
-    ids.map(id =>
-      api<{ exercise_history: HistoryEntry[] }>(`/v1/exercise_history/${id}`).then(r =>
-        r.exercise_history.map(h => toRaw(id, h.workout_start_time, { ...h, type: h.set_type })),
-      ),
-    ),
-  );
-  const history = topSets(histories.flat());
+  const oldest = iso(workouts[0].start_time);
 
   const names: Record<string, string> = {};
+  for (const w of workouts) for (const e of w.exercises) names[e.exercise_template_id] = e.title;
+  const skip = new Set(Object.keys(names).filter(id => ASSISTED.test(names[id])));
+  const recent = topSets(
+    workouts.flatMap(w =>
+      w.exercises.filter(e => !skip.has(e.exercise_template_id)).flatMap(e => e.sets.map(s => toRaw(e.exercise_template_id, w.start_time, s))),
+    ),
+  );
+
+  const cache = user ? readCache(user) : null;
+  const usable = cache && new Date(cache.savedAt).toISOString() >= oldest ? cache : null;
+  // Only exercises with a weighted set in these workouts can be rated or get a target.
+  const ids = [...new Set(recent.map(t => t.exercise))];
+  const missing = ids.filter(id => !usable?.sets.has(id));
+  let done = 0;
+  onProgress(0, missing.length);
+  const fetched = await pool(missing, 6, id =>
+    api<{ exercise_history: HistoryEntry[] }>(`/v1/exercise_history/${id}`).then(r => {
+      onProgress(++done, missing.length);
+      return r.exercise_history.map(h => toRaw(id, h.workout_start_time, { ...h, type: h.set_type }));
+    }),
+  );
+  const history = [
+    ...topSets(fetched.flat()),
+    ...ids.filter(id => !missing.includes(id)).flatMap(id => [
+      ...usable!.sets.get(id)!.filter(t => t.date < oldest),
+      ...recent.filter(t => t.exercise === id),
+    ]),
+  ];
+  if (user) writeCache(user, history, ids);
+
   const sessions: Session[] = workouts.map(w => {
     const date = iso(w.start_time);
-    const lifts = topSets(w.exercises.flatMap(e => e.sets.map(s => toRaw(e.exercise_template_id, date, s))));
+    const lifts = recent.filter(t => t.date === date);
     const before = history.filter(h => h.date < date);
     const notes: Record<string, string> = {};
-    for (const e of w.exercises) {
-      names[e.exercise_template_id] = e.title;
-      if (e.notes) notes[e.exercise_template_id] = e.notes;
-    }
+    for (const e of w.exercises) if (e.notes?.trim()) notes[e.exercise_template_id] = e.notes.trim();
     const hevyRecords = new Set(
       lifts
         .filter(t => {
@@ -104,18 +152,24 @@ export async function loadDataset(): Promise<Dataset> {
     );
     return {
       id: w.id,
-      title: w.title,
+      title: w.title?.trim() || 'Workout',
       date,
       routineId: w.routine_id,
       lifts,
       order: [...new Set(w.exercises.map(e => e.exercise_template_id))],
-      unrated: w.exercises.filter(e => !lifts.some(t => t.exercise === e.exercise_template_id)).map(e => e.title),
+      unrated: [...new Set(w.exercises.filter(e => !lifts.some(t => t.exercise === e.exercise_template_id)).map(e => e.title))],
       notes,
       hevyRecords,
     };
   });
 
   return { unit, names, sessions, history };
+}
+
+export class EmptyAccount extends Error {
+  constructor() {
+    super('No workouts in your Hevy account yet. Log one in Hevy, then come back for your first rating.');
+  }
 }
 
 type RoutineBody = { title: string; notes: string | null; exercises: any[] };

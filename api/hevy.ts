@@ -15,6 +15,9 @@ async function handle(req: Request) {
   if (!session) return Response.json({ error: 'not_connected' }, { status: 401 });
 
   const url = new URL(req.url);
+  // Writes only from our own page (SameSite cookies already block other sites; this is belt and braces).
+  const origin = req.headers.get('origin');
+  if (req.method !== 'GET' && origin && origin !== url.origin) return Response.json({ error: 'bad_origin' }, { status: 403 });
   const path = url.searchParams.get('path') ?? '';
   if (!ALLOWED.some(([m, re]) => m === req.method && re.test(path)))
     return Response.json({ error: 'not_allowed' }, { status: 403 });

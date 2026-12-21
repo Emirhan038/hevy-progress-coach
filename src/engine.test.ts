@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { band, e1rm, nextTarget, points, prReps, recovery, scoreLift, strengthRate, summarize, TopSet } from './engine';
+import { band, e1rm, LB_STEPS, nextTarget, points, prReps, recovery, scoreLift, strengthRate, summarize, TopSet } from './engine';
 
 const set = (date: string, weight: number, reps: number, exercise = 'x'): TopSet => ({ exercise, date, weight, reps });
 const hist = (...s: [number, number][]) => s.map(([w, r], i) => set(`2026-12-${String(i + 1).padStart(2, '0')}`, w, r));
@@ -93,4 +93,16 @@ describe('goal', () => {
   });
   it('recovery takes 10 off when a bulk is behind its rate', () =>
     expect(recovery([84, 78, 82], false, false, true)).toMatchObject({ value: 71 }));
+});
+
+describe('weight steps without history to go on', () => {
+  const at = (w: number, r: number, d: number): TopSet => ({ exercise: 'x', date: `2026-12-${String(d).padStart(2, '0')}`, weight: w, reps: r });
+  const range = { min: 7, addAt: 11 };
+  it('kg: +2.5 kg at the top of the range', () =>
+    expect(nextTarget([at(100, 10, 1), at(100, 11, 3)], [100], range, 'green').weight).toBe(102.5));
+  it('lbs: +5 lb, so Hevy shows a real plate weight', () => {
+    const lb = 225 * 0.45359237;
+    const t = nextTarget([at(lb, 10, 1), at(lb, 11, 3)], [lb], range, 'green', {}, LB_STEPS);
+    expect(t.weight / 0.45359237).toBeCloseTo(230, 6);
+  });
 });

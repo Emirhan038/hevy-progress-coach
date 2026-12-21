@@ -38,7 +38,7 @@ export type Goal = 'cut' | 'maintain' | 'bulk';
 export const GOALS: Goal[] = ['cut', 'maintain', 'bulk'];
 
 /** Expected change in strength (average e1RM vs the best from 4 weeks ago), in %. */
-export const RATE_TARGET: Record<Goal, number> = { cut: -1, maintain: 0, bulk: 2 };
+export const RATE_TARGET: Record<Goal, number> = { cut: -3, maintain: -1.5, bulk: 2 };
 
 /** Rules 1.4: boundaries belong to the higher band. Bulk shifts every band down one step. */
 export const band = (pct: number, goal: Goal = 'cut') => {
@@ -118,14 +118,20 @@ export type Flags = {
 export type Target = { weight: number; reps: number; rule: string };
 
 /** Rules 3.4. hist: this exercise only, chronological. ladder: the lifter's logged weights, any order. */
-export function nextTarget(hist: TopSet[], ladder: number[], range: Range, zone: Zone, flags: Flags = {}): Target {
+/** Weight steps when the lifter's own history has no rung to use: kg 2.5 up / 0.5 rounding; lbs 5 / 2.5 (in kg). */
+export type Steps = { up: number; round: number };
+export const KG_STEPS: Steps = { up: 2.5, round: 0.5 };
+export const LB_STEPS: Steps = { up: 5 * 0.45359237, round: 2.5 * 0.45359237 };
+
+export function nextTarget(hist: TopSet[], ladder: number[], range: Range, zone: Zone, flags: Flags = {}, steps: Steps = KG_STEPS): Target {
   const last = hist[hist.length - 1];
   const prev = hist[hist.length - 2];
   const rungs = [...new Set(ladder)].sort((a, b) => a - b);
-  const up = (w: number) => rungs.find(x => x > w) ?? w + 2.5;
-  const down = (w: number) => [...rungs].reverse().find(x => x < w) ?? round1(w * 0.96);
+  const snap = (w: number) => Math.round(w / steps.round) * steps.round;
+  const up = (w: number) => rungs.find(x => x > w) ?? w + steps.up;
+  const down = (w: number) => [...rungs].reverse().find(x => x < w) ?? snap(w * 0.96);
   // Rule 5 wants a 3-5% drop, not just the next rung down (which can be <1%).
-  const drop = (w: number) => [...rungs].reverse().find(x => x <= w * 0.97) ?? Math.round(w * 0.96 * 2) / 2;
+  const drop = (w: number) => [...rungs].reverse().find(x => x <= w * 0.97) ?? snap(w * 0.96);
   const bestOf = (i: number) => Math.max(...hist.slice(0, i).map(h => e1rm(h.weight, h.reps)));
   const pctAt = (i: number) => (i > 0 ? (e1rm(hist[i].weight, hist[i].reps) / bestOf(i) - 1) * 100 : 0);
   const same = (a: TopSet, b: TopSet) => a.weight === b.weight && a.reps === b.reps;
@@ -154,8 +160,6 @@ export function nextTarget(hist: TopSet[], ladder: number[], range: Range, zone:
   if (r <= last.reps + 1) return { weight: last.weight, reps: Math.max(r, last.reps + 1), rule: '9 PR within one rep' };
   return { weight: last.weight, reps: last.reps + 1, rule: '10 default +1 rep' };
 }
-
-const round1 = (x: number) => Math.round(x * 10) / 10;
 
 /**
  * Strength rate: average over today's lifts of (today's e1RM / best e1RM up to 4 weeks ago - 1) x 100.

@@ -4,6 +4,8 @@ import {
   e1rm,
   Flags,
   Goal,
+  KG_STEPS,
+  LB_STEPS,
   nextTarget,
   Range,
   RATE_TARGET,
@@ -84,15 +86,17 @@ export function build(data: Dataset, opt: Options) {
 
   // 3. Targets for every exercise of that routine, from each exercise's whole history
   //    (routines share lifts, so the latest performance counts whichever day it was).
-  const lastNote = (id: string) => [...data.sessions].reverse().find(s => s.notes[id])?.notes[id];
+  // Only the note from the session the latest set came from: an old note would mislead.
+  const noteFrom = (id: string, date: string) => data.sessions.find(s => s.date === date)?.notes[id];
+  const steps = data.unit === 'lbs' ? LB_STEPS : KG_STEPS;
   const advice: Advice[] = (routine?.exercises ?? []).flatMap(id => {
     const hist = historyOf(data.history, id);
     if (!hist.length) return [];
     const name = data.names[id] ?? id;
     const ladder = data.ladders?.[id] ?? hist.map(h => h.weight);
-    const target = nextTarget(hist, ladder, rangeFor(name), zone, data.flags?.[id]);
+    const target = nextTarget(hist, ladder, rangeFor(name), zone, data.flags?.[id], steps);
     const best = Math.max(...hist.map(h => e1rm(h.weight, h.reps)));
-    return [{ id, name, last: hist[hist.length - 1], target, best, note: lastNote(id), pr: e1rm(target.weight, target.reps) > best + 0.05 }];
+    return [{ id, name, last: hist[hist.length - 1], target, best, note: noteFrom(id, hist[hist.length - 1].date), pr: e1rm(target.weight, target.reps) > best + 0.05 }];
   });
 
   // 4. Plateaus: same weight x reps 3+ sessions running, or 3%+ under the best for 3+ sessions.

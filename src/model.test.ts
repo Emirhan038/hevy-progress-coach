@@ -96,3 +96,15 @@ describe('demo', () => {
     expect(JSON.stringify(a)).not.toMatch(/FB [AB]/); // a made-up lifter, not real sessions
   });
 });
+
+describe('notes next to a target', () => {
+  it('only the note from the session the latest set came from', () => {
+    const a = sess('1', 'A', 1, [['bench', 80, 8]]);
+    a.notes = { bench: 'old note' };
+    const b = sess('2', 'A', 3, [['bench', 80, 9]]);
+    const data: Dataset = { unit: 'kg', names: { bench: 'Bench Press' }, sessions: [a, b], history: [...a.lifts, ...b.lifts] };
+    expect(build(data, { goal: 'maintain', checkin: none }).advice[0].note).toBeUndefined();
+    b.notes = { bench: 'felt strong' };
+    expect(build(data, { goal: 'maintain', checkin: none }).advice[0].note).toBe('felt strong');
+  });
+});

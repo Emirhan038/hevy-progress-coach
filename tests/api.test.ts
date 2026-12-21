@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { seal, unseal } from '../api/_session';
 import { GET as login } from '../api/login';
-import { GET as proxy } from '../api/hevy';
+import { GET as proxy, PUT } from '../api/hevy';
 
 beforeAll(() => {
   process.env.HEVY_CLIENT_ID = 'cid';
@@ -30,5 +30,11 @@ describe('api', () => {
     const cookie = `hpc_session=${encodeURIComponent(await seal({ access_token: 'a', refresh_token: 'r', expires_at: Date.now() + 3600e3, user_id: 'u', username: 'n' }))}`;
     const bad = new Request('https://app.example/api/hevy?path=/v1/body_measurements', { headers: { cookie } });
     expect((await proxy(bad)).status).toBe(403);
+  });
+
+  it('proxy refuses a routine change sent from another site', async () => {
+    const cookie = `hpc_session=${encodeURIComponent(await seal({ access_token: 'a', refresh_token: 'r', expires_at: Date.now() + 3600e3, user_id: 'u', username: 'n' }))}`;
+    const req = new Request('https://app.example/api/hevy?path=/v1/routines/r1', { method: 'PUT', body: '{}', headers: { cookie, origin: 'https://evil.example' } });
+    expect((await PUT(req)).status).toBe(403);
   });
 });

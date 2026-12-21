@@ -44,4 +44,4 @@ export const relativeDay = (iso: string) => {
 
 /** The strength-rate goal, in words. */
 export const rateGoal = (goal: Goal) =>
-  goal === 'bulk' ? 'goal: +2% or more' : goal === 'maintain' ? 'goal: hold steady' : 'goal: lose no more than 1%';
+  goal === 'bulk' ? 'goal: +2% or more' : goal === 'maintain' ? 'goal: hold within 1.5%' : 'goal: lose no more than 3%';

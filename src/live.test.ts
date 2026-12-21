@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyTargets, loadDataset } from './live';
+import { ApiError, applyTargets, loadDataset } from './live';
 import { build } from './model';
 
 type S = { type: string; weight_kg: number | null; reps: number | null };
@@ -72,6 +72,61 @@ describe('loading from Hevy', () => {
   });
 });
 
+describe('on-device history copy', () => {
+  const store = new Map<string, string>();
+  const ls = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const routes = (workouts: unknown[]) => ({
+    '/v1/workouts': { workouts },
+    '/v1/exercise_history/PRESS': { exercise_history: [...hist(w1, 'PRESS'), ...hist(w2, 'PRESS'), ...hist(w3, 'PRESS')] },
+    '/v1/exercise_history/NEW': { exercise_history: hist(w3, 'NEW') },
+    '/v1/exercise_history/PULL': { exercise_history: hist(w3, 'PULL') },
+  });
+  const histCalls = (calls: { url: string }[]) => calls.filter(c => c.url.includes('exercise_history')).length;
+
+  it('a second visit asks Hevy only for the workouts, and gives the same result', async () => {
+    store.clear();
+    vi.stubGlobal('localStorage', ls);
+    const first = mockFetch(routes([w1, w2, w3]));
+    const a = await loadDataset('lifter');
+    expect(histCalls(first)).toBe(2); // Pull Up has no weight anywhere in these workouts: no request
+    vi.stubGlobal('localStorage', ls);
+    const second = mockFetch(routes([w2, w3]), []); // older workouts fell off page 1
+    const b = await loadDataset('lifter');
+    expect(histCalls(second)).toBe(0);
+    const sort = (h: { date: string; exercise: string }[]) => [...h].sort((x, y) => (x.date + x.exercise).localeCompare(y.date + y.exercise));
+    expect(sort(b.history)).toEqual(sort(a.history));
+  });
+
+  it('is ignored for another user, or when it is older than the workouts it must cover', async () => {
+    store.clear();
+    vi.stubGlobal('localStorage', ls);
+    mockFetch(routes([w1, w2]));
+    await loadDataset('lifter');
+    vi.stubGlobal('localStorage', ls);
+    const other = mockFetch(routes([w1, w2]), []);
+    await loadDataset('someone-else');
+    expect(histCalls(other)).toBe(1);
+    // Saved now, but a workout dated later than "now" can't be in the copy: refetch.
+    vi.stubGlobal('localStorage', ls);
+    const future = workout('w9', new Date(Date.now() + 864e5).toISOString(), [ex('PRESS', 'Leg Press (Machine)', work(180, 6))]);
+    const later = mockFetch({ ...routes([future]), '/v1/exercise_history/PRESS': { exercise_history: hist(future, 'PRESS') } }, []);
+    await loadDataset('someone-else');
+    expect(histCalls(later)).toBe(1);
+  });
+
+  it('leaves assisted machines unrated (their weight is assistance)', async () => {
+    const wk = workout('wa', '2026-12-20T17:00:00Z', [ex('ASSIST', 'Assisted Pull Up (Machine)', work(40, 8)), ex('PRESS', 'Leg Press (Machine)', work(175, 7))]);
+    const calls = mockFetch({ '/v1/workouts': { workouts: [wk] }, '/v1/exercise_history/PRESS': { exercise_history: hist(wk, 'PRESS') } });
+    const data = await loadDataset();
+    expect(calls.some(c => c.url.includes('ASSIST'))).toBe(false);
+    expect(data.sessions[0].unrated).toEqual(['Assisted Pull Up (Machine)']);
+  });
+});
+
 describe('saving targets', () => {
   const routine = {
     routine: {
@@ -120,5 +175,12 @@ describe('saving targets', () => {
     const calls = mockFetch({ '/v1/routines/r1': routine });
     expect(await applyTargets('r1', [target('GONE')])).toMatchObject({ saved: [], missing: ['GONE'] });
     expect(calls.some(c => c.init?.method === 'PUT')).toBe(false);
+  });
+
+  it('a routine deleted in Hevy gives a plain message, not an error code', async () => {
+    mockFetch({});
+    const err = await applyTargets('gone', [{ id: 'X', target: { weight: 50, reps: 10, rule: '10 default' } } as never]).catch(e => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toContain('may have been deleted');
   });
 });
